@@ -1,0 +1,22 @@
+bundle:
+  name: asistencia_cdc_demo
+
+resources:
+  pipelines:
+    asistencia_pipeline:
+      name: "asistencia-auto-cdc-demo"
+      serverless: true
+      catalog: main          # catalog en  Free Edition
+      target: asistencia_demo # schema destino
+      libraries:
+        - notebook:
+            path: ./src/01_generar_datos_bronze.py
+        - notebook:
+            path: ./src/02_auto_cdc_silver.py
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://dbc-42b8e828-a094.cloud.databricks.com

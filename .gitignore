@@ -1,0 +1,15 @@
+# Credenciales Databricks CLI
+.databrickscfg
+*.databrickscfg
+
+# Variables de entorno locales
+.env
+.env.*
+
+# Artefactos de Databricks Asset Bundles
+.databricks/
+.databricks-cache/
+
+# Sistema
+.DS_Store
+Thumbs.db
