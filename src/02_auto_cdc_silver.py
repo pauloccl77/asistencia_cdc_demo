@@ -24,6 +24,6 @@ dp.create_auto_cdc_flow(
     sequence_by="fecha_modificacion",
     apply_as_deletes=expr("operacion = 'DELETE'"),
     stored_as_scd_type="2",
-    track_history_columns=["horas_trabajadas", "estado"],
+    track_history_column_list=["horas_trabajadas", "estado"],
     except_column_list=["operacion"],
 )

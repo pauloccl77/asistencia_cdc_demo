@@ -6,7 +6,7 @@ resources:
     asistencia_pipeline:
       name: "asistencia-auto-cdc-demo"
       serverless: true
-      catalog: main          # catalog en  Free Edition
+      catalog: workspace     # catalog en Free Edition
       target: asistencia_demo # schema destino
       libraries:
         - notebook:
