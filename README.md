@@ -1,110 +1,85 @@
-# Demo AUTO CDC — pipeline de asistencia
+# asistencia_cdc_demo
 
-Reemplaza el patrón delete-then-reload por un flujo AUTO CDC (SCD Type 2)
-sobre datos sintéticos que imitan la estructura real de Assistcad
-(empleado_id, fecha, empresa_id, horas_trabajadas, estado, fecha_modificacion).
+Demo de pipeline **AUTO CDC (SCD Type 2)** para datos de asistencia, construida
+con **Databricks Asset Bundles (DABs)** y **Lakeflow Declarative Pipelines**
+serverless sobre Databricks Free Edition.
 
-Desplegado con **Databricks Asset Bundles (DABs)** sobre un **Lakeflow
-Declarative Pipeline** serverless, corriendo en Databricks Free Edition.
+Reemplaza el patrón *delete-then-reload* por un flujo de aplicación de cambios
+incremental, ordenado por `fecha_modificacion` en vez del orden de llegada.
+Los datos son sintéticos, pero replican la estructura real de Assistcad:
+`empleado_id`, `fecha`, `empresa_id`, `horas_trabajadas`, `estado`,
+`fecha_modificacion`.
 
-## Opción A — Manual, en el workspace (más rápido para probar hoy)
+## Arquitectura
 
-1. En tu Free Edition, ve a **Jobs & Pipelines → ETL Pipeline → Create**.
-2. Sube o pega el contenido de `src/01_generar_datos_bronze.py` como primer
-   archivo fuente del pipeline.
-3. Agrega `src/02_auto_cdc_silver.py` como segundo archivo fuente.
-4. Catalog/schema destino: usa `workspace` / crea un schema `asistencia_demo`
-   (en Free Edition el catálogo administrado por defecto se llama
-   `workspace`, no `main` — ajusta si tu metastore tiene otro nombre).
-5. Corre el pipeline (Start). Databricks arma el grafo solo: bronze antes
-   que silver, porque silver lee de bronze.
-6. Verifica con la query de la sección "Verificación" más abajo.
-
-## Opción B — CLI / Databricks Asset Bundle (evidencia de código real para tu CV)
-
-### 1. Instalar la CLI
-
-**Windows:**
-```bash
-winget install --id Databricks.DatabricksCLI -e
+```
+bronze_asistencia_cambios          silver_asistencia
+  (eventos INSERT/UPDATE/DELETE) ──▶ (SCD Type 2 vía AUTO CDC)
 ```
 
-**macOS/Linux:**
-```bash
-brew tap databricks/tap
-brew install databricks
+- **`src/01_generar_datos_bronze.py`** — genera eventos sintéticos de cambio
+  (`bronze_asistencia_cambios`), sin dependencias externas.
+- **`src/02_auto_cdc_silver.py`** — aplica esos eventos sobre
+  `silver_asistencia` con `dp.create_auto_cdc_flow`, usando
+  `sequence_by=fecha_modificacion`, `apply_as_deletes` para bajas lógicas y
+  `track_history_column_list` para versionar `horas_trabajadas` y `estado`.
+- **`databricks.yml`** — definición del bundle: pipeline serverless, catálogo
+  y schema destino, y target `dev`.
+
+## Estructura del repo
+
+```
+.
+├── databricks.yml                  # Definición del Asset Bundle
+├── src/
+│   ├── 01_generar_datos_bronze.py  # Generador de eventos sintéticos (bronze)
+│   └── 02_auto_cdc_silver.py       # Flujo AUTO CDC bronze → silver (SCD2)
+└── README.md
 ```
 
-### 2. Generar un Personal Access Token
+## Requisitos
 
-En tu workspace: **Settings → Developer → Access tokens → Generate new
-token**. Si tu workspace ofrece ámbitos (scopes) acotados, usa al menos:
-`workspace`, `files`, `pipelines`, `sql`. **Nota importante:** `databricks
-bundle deploy` internamente también necesita leer/escribir un archivo de
-estado interno vía un endpoint que, en la práctica, exige el scope
-**`all-apis`** — los scopes granulares por sí solos no bastaron para
-completar el deploy. Si vas a usar Asset Bundles, genera el token con
-`all-apis` directamente para evitarte esta vuelta.
+- Un workspace de Databricks (Free Edition es suficiente).
+- [Databricks CLI](https://docs.databricks.com/en/dev-tools/cli/install.html)
+  para desplegar vía Asset Bundle (opcional si se prueba manualmente en el
+  workspace).
+- Personal Access Token con scope **`all-apis`** — `databricks bundle
+  deploy` necesita leer/escribir un endpoint de estado interno que los
+  scopes granulares (`workspace files pipelines sql`) no cubren.
 
-### 3. Autenticarte
+## Uso
 
-```bash
-databricks configure --token
-# Host: https://<tu-workspace>.cloud.databricks.com
-# Token: <tu PAT>
-```
-
-Verifica sin exponer el token:
-```bash
-databricks current-user me
-```
-
-**Nota Windows:** la consola clásica (`cmd.exe` / "Símbolo del sistema") y
-Git Bash (MinTTY) tienen bugs de compatibilidad con el prompt interactivo
-de la CLI (inyectan bytes nulos y corrompen el input). Usa **PowerShell**.
-Si aun así falla, crea `.databrickscfg` a mano en tu carpeta de usuario:
-
-```ini
-[DEFAULT]
-host  = https://<tu-workspace>.cloud.databricks.com
-token = <tu-token>
-```
-
-### 4. Editar `databricks.yml`
-
-Reemplaza el `host` placeholder por la URL real de tu workspace, y
-confirma que `catalog:` apunte al catálogo administrado que exista en tu
-metastore (en Free Edition suele ser `workspace`).
-
-### 5. Validar, desplegar y correr
+### Vía CLI / Asset Bundle
 
 ```bash
+databricks configure --token   # host + PAT
 databricks bundle validate
 databricks bundle deploy
 databricks bundle run asistencia_pipeline
 ```
 
+Antes de desplegar, ajustar en `databricks.yml` el `host` del workspace y el
+`catalog` (en Free Edition el catálogo administrado por defecto es
+`workspace`, no `main`).
+
+### Manual, en el workspace
+
+En **Jobs & Pipelines → ETL Pipeline → Create**, agregar
+`src/01_generar_datos_bronze.py` y `src/02_auto_cdc_silver.py` como archivos
+fuente (en ese orden) y correr el pipeline. Databricks arma el grafo de
+dependencias solo, ya que silver lee de bronze.
+
 ## Verificación
-
-### Por CLI (API de SQL Statement Execution)
-
-```bash
-databricks api post /api/2.0/sql/statements --json '{"warehouse_id":"<tu-warehouse-id>","statement":"SELECT * FROM workspace.asistencia_demo.silver_asistencia ORDER BY empleado_id, __START_AT","wait_timeout":"50s"}'
-```
-
-### Por la web
-
-1. **SQL Editor** (menú lateral) → pega la query de abajo → elige el
-   warehouse serverless disponible ("Serverless Starter Warehouse" en Free
-   Edition) → Run.
-2. **Catalog** (menú lateral) → `workspace` → `asistencia_demo` → click en
-   `silver_asistencia` → pestaña **Sample Data** para ver filas sin
-   escribir SQL, o **Schema** para ver las columnas (incluye `__START_AT` /
-   `__END_AT`, generadas por el AUTO CDC).
 
 ```sql
 SELECT * FROM workspace.asistencia_demo.silver_asistencia
 ORDER BY empleado_id, __START_AT
+```
+
+También disponible vía la API de SQL Statement Execution:
+
+```bash
+databricks api post /api/2.0/sql/statements --json '{"warehouse_id":"<tu-warehouse-id>","statement":"SELECT * FROM workspace.asistencia_demo.silver_asistencia ORDER BY empleado_id, __START_AT","wait_timeout":"50s"}'
 ```
 
 ### Resultado esperado
@@ -117,52 +92,41 @@ ORDER BY empleado_id, __START_AT
 | 103 | 2026-07-01 | 2 | 0.0 | AUSENTE | 07-01 18:00 | 07-01 18:00 | 07-02 09:00 | histórica (cerrada) |
 | 103 | 2026-07-01 | 2 | 0.0 | **LICENCIA_MEDICA** | 07-02 09:00 | 07-02 09:00 | **null** | **actual (vigente)** |
 
-Lectura del resultado:
-
-- **Empleado 101** — 2 versiones: la carga inicial (8.0h, cerrada) y la
-  corrección tardía (6.5h, vigente). El AUTO CDC aplicó el orden correcto
-  usando `sequence_by=fecha_modificacion`, no el orden de llegada en bronze.
-- **Empleado 102** — queda **una sola fila, cerrada, sin versión vigente**:
-  así es como `apply_as_deletes` representa una baja lógica en SCD Type 2 —
-  se preserva el historial, pero no queda un estado "actual".
+- **Empleado 101** — 2 versiones: carga inicial (8.0h, cerrada) y corrección
+  tardía (6.5h, vigente). El AUTO CDC aplica el orden correcto vía
+  `sequence_by=fecha_modificacion`, no el orden de llegada en bronze.
+- **Empleado 102** — queda una sola fila, cerrada, sin versión vigente: así
+  representa `apply_as_deletes` una baja lógica en SCD Type 2 — se preserva
+  el historial, pero no queda un estado "actual".
 - **Empleado 103** — 2 versiones: `AUSENTE` (cerrada) → `LICENCIA_MEDICA`
   (vigente), reflejando el cambio de estado real.
 
-## Problemas encontrados durante el deploy (y solución)
+## Caveats de Free Edition
 
-Documentado porque son errores reales que se pueden repetir al reproducir
-esta demo:
+- 1 pipeline activo por tipo — otro Lakeflow pipeline corriendo puede dejar
+  este en cola.
+- Máximo 5 tareas de job concurrentes por cuenta.
+- Internet saliente restringido a dominios de confianza — por eso el
+  generador de datos no usa `pip install`, solo PySpark puro.
+- El PAT/CLI a nivel de workspace funciona sin problema; Free Edition solo
+  restringe APIs a nivel de cuenta.
+- El catálogo administrado por defecto se llama `workspace`, no `main`.
 
-1. **`Catalog 'main' does not exist (404 CATALOG_DOES_NOT_EXIST)`** — el
-   catálogo administrado por defecto en Databricks Free Edition se llama
-   `workspace`, no `main`. Corregido en `databricks.yml`.
-2. **`TypeError: apply_changes() got an unexpected keyword argument
-   'track_history_columns'`** — el parámetro correcto de
-   `dp.create_auto_cdc_flow` es **`track_history_column_list`** (con
-   `_list`), no `track_history_columns`. Corregido en
-   `src/02_auto_cdc_silver.py`.
-3. **`Provided access token does not have required scopes: all-apis`** —
-   ver nota de scopes en el paso 2 de la sección de instalación: los
-   scopes granulares (`workspace files pipelines sql`) no cubren el
-   endpoint interno de estado que usa `bundle deploy`; se necesita
-   `all-apis`.
-4. **`UNITY_CREDENTIAL_SCOPE_MISSING_SCOPE` (Missing Credential Scope)** —
-   error transitorio reportado en la comunidad de Databricks para Free
-   Edition, relacionado con separación interna de catálogos de staging.
-   En este caso se resolvió con un simple reintento de
-   `databricks bundle run`.
+## Troubleshooting
 
-## Caveats de Free Edition a tener presentes
+| Error | Causa / solución |
+|---|---|
+| `Catalog 'main' does not exist (404 CATALOG_DOES_NOT_EXIST)` | El catálogo por defecto en Free Edition es `workspace`, no `main`. Ajustar en `databricks.yml`. |
+| `TypeError: apply_changes() got an unexpected keyword argument 'track_history_columns'` | El parámetro correcto es `track_history_column_list` (con `_list`). |
+| `Provided access token does not have required scopes: all-apis` | Los scopes granulares no cubren el endpoint interno que usa `bundle deploy`; generar el PAT con `all-apis`. |
+| `UNITY_CREDENTIAL_SCOPE_MISSING_SCOPE` (Missing Credential Scope) | Error transitorio reportado para Free Edition; se resuelve reintentando `databricks bundle run`. |
 
-- **1 pipeline activo por tipo** — si ya tienes otro Lakeflow pipeline
-  corriendo, este puede quedar en cola.
-- **Máximo 5 tareas de job concurrentes** por cuenta.
-- **Internet saliente restringido** a dominios de confianza (se amplía con
-  verificación LinkedIn) — por eso el generador de datos no usa `pip
-  install`, solo PySpark puro. Si más adelante conectas la API real de
-  Assistcad desde un notebook Free Edition, valida primero que el dominio
-  esté permitido.
-- El PAT/CLI a nivel de **workspace** funciona correctamente (confirmado en
-  esta demo) — Free Edition solo restringe APIs a nivel de *cuenta*.
-- El catálogo administrado por defecto se llama **`workspace`**, no
-  `main`.
+**Nota Windows:** la consola clásica (`cmd.exe`) y Git Bash (MinTTY) tienen
+bugs de compatibilidad con el prompt interactivo de la CLI. Usar
+**PowerShell**, o configurar `.databrickscfg` manualmente:
+
+```ini
+[DEFAULT]
+host  = https://<tu-workspace>.cloud.databricks.com
+token = <tu-token>
+```
